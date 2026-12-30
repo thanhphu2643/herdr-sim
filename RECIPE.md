@@ -23,7 +23,11 @@ code and tests run beside it. The same view opens as a pane in any layout.
   - **Toolbar**, 28px tall, right-aligned 26px icon buttons (14px icons, `muted`,
     `hover` background, half opacity until the device is live): Home (`house`),
     Lock (`lock`), Volume down (`volume-1`), Volume up (`volume-2`), Rotate
-    (`rotate-ccw`), and on iOS only Keyboard (`keyboard`). Each has a tooltip.
+    (`rotate-ccw`), and on iOS only Keyboard (`keyboard`). The button under the
+    pointer is meant to get a `selected` background, a `foreground` icon and
+    its name as 12px `muted` text at the left of the row.
+    For an emulator or simulator, a Shut down button (`power`) sits at the
+    left end of the same row.
   - **The phone**, centered in the rest: a `#1c1c1e` bezel with a 1px
     `#3a3a3c` border and 10px padding around the screen. The screen keeps the
     device's aspect ratio, fills the height or width it can, and has corners of
@@ -35,7 +39,7 @@ code and tests run beside it. The same view opens as a pane in any layout.
   restarts and apps close.`, or an error's message.
 - **The device menu** drops from the selector over the view (8px radius,
   `popover` background, `border` border, medium shadow): an 11px `dim` heading
-  per platform, Android first, then iOS; per device a 15px `android` or
+  per platform, Android first, then Android phones, then iOS; per device a 15px `android` or
   `apple` icon, the 13px name, a 7px `ansi2` dot when it's running (or
   `booting`), an 11px `dim` OS line, and a 14px check on the selected one
   (`selected` background). Images the Mac can't run show at half opacity with
@@ -61,6 +65,14 @@ code and tests run beside it. The same view opens as a pane in any layout.
   in fractions of the screen; the scroll wheel scrolls; keys go to the device
   while the view has focus (it takes focus on a click), with their modifiers.
   The toolbar buttons press the device's buttons.
+- **Shut down** (the power button) closes the stream, then runs `adb emu kill`
+  for an emulator or `simctl shutdown` for a simulator. The screen says
+  `Shutting down iPhone 17…` until the device stops listing as running (20
+  seconds at most), then `iPhone 17 is shut down. Pick it again to boot it.`
+  A real phone has no such button.
+- **A real Android phone** is listed while `adb devices` shows it. One adb
+  can't use yet (`unauthorized`, `offline`) shows at half opacity with the
+  reason and can't be picked.
 - **Repair input** (iOS) runs `serve-sim repair-input`, then restarts the
   stream; for when taps do nothing because Xcode's Device Hub took input.
 
@@ -76,7 +88,8 @@ code and tests run beside it. The same view opens as a pane in any layout.
   (so `"tabs-herdr-sim.herdr-sim"` in `keys.json` toggles it).
 - **`mods/herdr-sim`** (`"focusable": true`): `main.js` (picker, session loop,
   frame ring, input, render), `serve-sim.js` (iOS), `android.js` (Android input
-  and helper start), `android-stream.mjs` (the Android frame helper), `icons/`.
+  and helper start), `android-stream.mjs` (the emulator frame helper),
+  `device-stream.mjs` (the phone frame helper), `icons/`.
   - A session is `{ device, input, host, port, path }`: a multipart stream of
     frames on localhost plus an input object with `touch`, `key`, `button`,
     `hid`, `scroll`, `rotate` (and `softwareKeyboard` on iOS). One `stream()`
@@ -95,6 +108,13 @@ code and tests run beside it. The same view opens as a pane in any layout.
     serves the PNGs as `multipart/x-mixed-replace` on `27000 + console port`,
     replaying the last frame to each new viewer. The mod starts it in `sh`
     only when `nc -z` finds nothing on that port, then waits with `nc -z`.
+  - **Android phone**: the same adb input as the emulator, with the serial
+    from `adb devices`. Frames: `device-stream.mjs` pipes `adb exec-out
+    screenrecord --output-format=h264 --size 540x<height>` into `ffmpeg`
+    (`-probesize 32 -analyzeduration 0 -flags low_delay -fps_mode passthrough`,
+    MJPEG out), splits the JPEGs at `FFD9`, and serves them as
+    `multipart/x-mixed-replace` on `28000 + a hash of the serial (0 to 999)`.
+    It restarts `screenrecord` when its three minutes run out.
   - **Views**: the panel is `props.frames` (`"panel"`); a pane claims the
     lowest free `pane-N` from a `Set` on `globalThis` (shared by every copy,
     empty when Herdr starts) and frees it in `close()`. Choices live in shared
@@ -141,6 +161,15 @@ code and tests run beside it. The same view opens as a pane in any layout.
   its block is in the layout, so the panel checks `layout()` (the `panel`
   column's `hidden`, `panel-body`'s `active`) and stops reading frames. The
   Android helper exits meanwhile, so reopening starts it again before reading.
+- **ffmpeg holds the last frame** of a raw H.264 stream until the next one
+  starts, so the screen would stop one frame short of where the phone did.
+  `device-stream.mjs` writes an access unit delimiter (`00 00 00 01 09 F0`)
+  40 ms after the phone's last bytes to push it out.
+- **`-fflags nobuffer` makes ffmpeg emit nothing** from this stream, and
+  without `-fps_mode passthrough` it emits nothing while the screen is still.
+- **Toolbar hover doesn't show yet.** Neither `.hover()` / `on_hover` on the
+  buttons nor `point()`, which works the button out from `on_mouse_move` on
+  the root, has been seen to highlight a button. Still open.
 - **x86 Android images can't run** on Apple silicon; list them, don't boot them.
 - `herdr-app shot` runs on Herdr's main thread (~40 ms each): sampling faster
   than ~5 per second starves the view you're measuring.
@@ -155,6 +184,11 @@ code and tests run beside it. The same view opens as a pane in any layout.
 - The picker lists iOS and Android devices under their headings; picking the
   other platform switches the stream within a few seconds, and an Android
   helper process exits a few seconds after the view leaves it.
+- A connected Android phone appears under Android phones; picking it shows
+  its screen, a swipe in the view scrolls the phone, and the helper exits a
+  few seconds after the view leaves it.
+- The power button shuts the shown emulator or simulator down, and picking it
+  again boots it.
 - `herdr-app do pane.split --direction right --mod herdr-sim` opens the same view
   in a layout without the panel, while the panel shows too, both live.
 - Two panes can show an iPhone and an Android emulator at once, each near 30

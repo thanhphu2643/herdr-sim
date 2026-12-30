@@ -27,12 +27,19 @@ done`, "sh", avd]);
   return r.stdout.trim() || null;
 }
 
-export async function startAndroid(device) {
+// Shuts a running emulator down for good, as its own power menu would.
+export async function killEmulator(device) {
   const serial = await serialOf(device.avd);
+  if (serial) await adb(serial, ["emu", "kill"]);
+}
+
+// A phone is `{ serial }`, listed by adb itself; an emulator is `{ avd }`.
+export async function startAndroid(device) {
+  const serial = device.serial ?? await serialOf(device.avd);
   if (!serial) throw new Error(`${device.name} has no adb connection yet`);
   const m = /(\d+)x(\d+)/.exec((await adb(serial, ["shell", "wm", "size"])).stdout);
   const size = m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1080, height: 2220 };
-  const port = await startStream(serial);
+  const port = device.serial ? await startPhoneStream(serial, size) : await startStream(serial);
   return { device, serial, size, input: new AdbInput(serial, size), host: "127.0.0.1", port, path: "/stream" };
 }
 
@@ -54,6 +61,29 @@ async function startStream(serial) {
   ].join("\n");
   const r = await exec("sh", ["-c", script, "sh", `${appHome()}/mods/herdr-sim/android-stream.mjs`, consolePort, port, String(STREAM_WIDTH)]);
   if (r.code !== 0) throw new Error("the emulator's screen stream didn't start");
+  return Number(port);
+}
+
+// Starts device-stream.mjs for a phone unless one already serves it, on a port
+// from its serial (28000 to 28999). It needs ffmpeg, found on the login
+// shell's PATH like node; exit 3 says it isn't there.
+async function startPhoneStream(serial, size) {
+  let hash = 0;
+  for (const c of serial) hash = (hash * 31 + c.charCodeAt(0)) % 1000;
+  const port = String(28000 + hash);
+  // H.264 wants even sides.
+  const height = String(2 * Math.round((STREAM_WIDTH * size.height) / size.width / 2));
+  const script = [
+    SDK,
+    'nc -z 127.0.0.1 "$3" && exit 0',
+    '"${SHELL:-/bin/zsh}" -lic \'command -v ffmpeg\' >/dev/null 2>&1 || exit 3',
+    'nohup "${SHELL:-/bin/zsh}" -lic \'exec node "$@"\' node "$1" "$sdk/platform-tools/adb" "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
+    'for i in $(seq 50); do sleep 0.1; nc -z 127.0.0.1 "$3" && exit 0; done',
+    'exit 1',
+  ].join("\n");
+  const r = await exec("sh", ["-c", script, "sh", `${appHome()}/mods/herdr-sim/device-stream.mjs`, serial, port, String(STREAM_WIDTH), height]);
+  if (r.code === 3) throw new Error("Showing a phone needs ffmpeg. Install it with: brew install ffmpeg");
+  if (r.code !== 0) throw new Error("the phone's screen stream didn't start");
   return Number(port);
 }
 
