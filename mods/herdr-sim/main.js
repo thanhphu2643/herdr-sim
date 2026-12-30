@@ -308,6 +308,7 @@ export default class Simulator extends View {
       try {
         if (this.hidden()) {
           this.socket?.close();
+          this.session?.input.rest();
           this.paused = true;
           await sleep(cx, 500);
           continue;
@@ -574,17 +575,24 @@ export default class Simulator extends View {
         const p = fraction(e);
         const input = this.session?.input;
         if (!p || !input) return;
+        input.hover(null);
         this.touch = { ...p, edge: touchEdge(p) };
         input.touch("begin", p, this.touch.edge);
       })
       .on_mouse_move((e) => {
         const p = fraction(e);
-        if (!this.touch || !p) return;
+        if (!p) return;
+        // No button down: the pointer is only resting there.
+        if (!this.touch) return void this.session?.input.hover(p);
         Object.assign(this.touch, p);
         this.session?.input.touch("move", p, this.touch.edge);
       })
       .on_mouse_up("left", (e) => this.lift(fraction(e)))
-      .on_hover((hovered) => { if (!hovered) this.lift(null); })
+      .on_hover((hovered) => {
+        if (hovered) return;
+        this.lift(null);
+        this.session?.input.hover(null);
+      })
       .on_scroll_wheel((e) => {
         const p = fraction(e);
         const input = this.session?.input;

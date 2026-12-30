@@ -1,4 +1,5 @@
 import { exec, appHome } from "herdr";
+import net from "net";
 
 export const SDK = 'sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"';
 
@@ -68,9 +69,7 @@ async function startStream(serial) {
 // from its serial (28000 to 28999). It needs ffmpeg, found on the login
 // shell's PATH like node; exit 3 says it isn't there.
 async function startPhoneStream(serial, size) {
-  let hash = 0;
-  for (const c of serial) hash = (hash * 31 + c.charCodeAt(0)) % 1000;
-  const port = String(28000 + hash);
+  const port = portFor(serial, 28000);
   // H.264 wants even sides.
   const height = String(2 * Math.round((STREAM_WIDTH * size.height) / size.width / 2));
   const script = [
@@ -87,6 +86,32 @@ async function startPhoneStream(serial, size) {
   return Number(port);
 }
 
+// A port from the serial, so each device's helper has its own.
+function portFor(serial, base) {
+  let hash = 0;
+  for (const c of serial) hash = (hash * 31 + c.charCodeAt(0)) % 1000;
+  return String(base + hash);
+}
+
+// Starts pointer.mjs for the device unless one already serves it, on 29000 to
+// 29999, and returns its port once it listens.
+async function startPointer(serial, size) {
+  // The suffix names the helper's line protocol. A helper lives as long as
+  // something is connected, so one from before a change would be reused: a new
+  // suffix lands on another port.
+  const port = portFor(`${serial}#2`, 29000);
+  const script = [
+    SDK,
+    'nc -z 127.0.0.1 "$3" && exit 0',
+    'nohup "${SHELL:-/bin/zsh}" -lic \'exec node "$@"\' node "$1" "$sdk/platform-tools/adb" "$2" "$3" "$4" "$5" >/dev/null 2>&1 &',
+    'for i in $(seq 50); do sleep 0.1; nc -z 127.0.0.1 "$3" && exit 0; done',
+    'exit 1',
+  ].join("\n");
+  const r = await exec("sh", ["-c", script, "sh", `${appHome()}/mods/herdr-sim/pointer.mjs`, serial, port, String(size.width), String(size.height)]);
+  if (r.code !== 0) throw new Error("the hover helper didn't start");
+  return Number(port);
+}
+
 // The same surface as serve-sim's Input, over `adb shell input`. Points are 0..1.
 export class AdbInput {
   constructor(serial, size) {
@@ -95,6 +120,47 @@ export class AdbInput {
     this.queue = Promise.resolve();
     this.move = null;
     this.held = new Set();
+    // The connection to pointer.mjs, which carries touches, the wheel and
+    // hover. null until it is up, and false on a device that can't have one
+    // (no uinput before Android 11): touches then go through `input`.
+    this.pointer = null;
+    this.lines = Promise.resolve();
+    this.connect();
+  }
+
+  connect() {
+    if (this.pointer !== null) return;
+    const pointer = startPointer(this.serial, this.size).then((port) => net.connect("127.0.0.1", port));
+    this.pointer = pointer;
+    pointer.catch((e) => {
+      console.log(`adb pointer: ${e.message ?? e}`);
+      if (this.pointer === pointer) this.pointer = false;
+    });
+  }
+
+  // One line to pointer.mjs, in order. False when there is no pointer to take it.
+  line(text) {
+    if (this.pointer === null) this.connect();
+    const pointer = this.pointer;
+    if (!pointer) return false;
+    this.lines = this.lines.then(() => pointer).then((socket) => socket.write(`${text}\n`)).catch((e) => {
+      // The helper went away (it exits once nothing is connected): start over next time.
+      if (this.pointer === pointer) this.pointer = null;
+      console.log(`adb pointer: ${e.message ?? e}`);
+    });
+    return true;
+  }
+
+  // The pointer resting at p without pressing, or gone (null).
+  hover(p) {
+    this.line(p ? `h ${this.px(p).join(" ")}` : "o");
+  }
+
+  // Lets the helper go, and its device with it, while nothing shows the screen.
+  rest() {
+    const pointer = this.pointer;
+    this.pointer = null;
+    if (pointer) pointer.then((socket) => socket.close()).catch(() => {});
   }
 
   // Commands run one at a time, in order. Input is fire-and-forget, so a failure is logged.
@@ -113,6 +179,7 @@ export class AdbInput {
 
   // Moves that pile up behind a slow command collapse into the latest one.
   touch(type, p) {
+    if (this.line(type === "end" ? "u" : `${type === "begin" ? "d" : "m"} ${this.px(p).join(" ")}`)) return this.lines;
     if (type === "move") {
       const queued = this.move != null;
       this.move = p;
@@ -146,6 +213,8 @@ export class AdbInput {
 
   // dx, dy: a fraction of the screen; positive scrolls toward what is below / right.
   scroll(dx, dy, p) {
+    const wheel = [...this.px(p), Math.round(dx * this.size.width), Math.round(dy * this.size.height)];
+    if (this.line(`w ${wheel.join(" ")}`)) return this.lines;
     const to = { x: clamp01(p.x - dx), y: clamp01(p.y - dy) };
     return this.shell(["input", "swipe", ...this.px(p), ...this.px(to), "120"]);
   }
@@ -155,7 +224,10 @@ export class AdbInput {
     return this.shell(["settings put system accelerometer_rotation 0; r=$(settings get system user_rotation); settings put system user_rotation $(( (${r:-0} + 1) % 4 ))"]);
   }
 
-  close() {}
+  close() {
+    this.rest();
+    this.pointer = false;
+  }
 }
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));

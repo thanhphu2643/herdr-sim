@@ -12,6 +12,7 @@ Pick any simulator or emulator on your Mac and use it right in Herdr. Run your m
 - **Use it in place.** Click to tap, drag to swipe, scroll with your mouse or trackpad, and type with your keyboard. The buttons above the screen press Home, Lock and the volume keys, rotate the device, and on iOS show or hide the on-screen keyboard.
 - **Switch devices.** The picker lists every iOS simulator and Android emulator on your Mac, with the running ones marked green. Pick one that's off and it starts. Android emulators run without a window of their own.
 - **Show a real Android phone.** A phone connected with USB or Wi-Fi debugging appears in the picker under Android phones. You tap, swipe and type on it the same way.
+- **Hover.** Rest the pointer on the screen of an Android phone or emulator and the app sees a hover, so buttons that react to one light up. iOS simulators don't have this.
 - **Shut a device down.** The power button above the screen turns off the emulator or simulator you're looking at. Pick it again to start it. A real phone has no power button here.
 - **Show two at once.** Each panel and pane has its own device, so an iPhone and an Android emulator can run side by side. A new pane starts on the device you picked last.
 - **Put it where you want it.** Open it from a Simulator button in the tab bar, next to Files and Changes, or as a pane in any layout.
@@ -58,7 +59,7 @@ Close it like any other pane.
 Herdr Sim sends nothing over the internet itself.
 
 - For iOS it runs Xcode's simulator tools and [serve-sim](https://github.com/EvanBacon/serve-sim), which downloads from npm the first time.
-- For Android it runs `adb` and the emulator from your Android SDK, plus a small helper that comes with the mod. For a real phone it also runs `adb screenrecord` and `ffmpeg`.
+- For Android it runs `adb` and the emulator from your Android SDK, plus a small helper that comes with the mod. For a real phone it also runs `adb screenrecord` and `ffmpeg`. Touches, scrolling and hover on Android go through a virtual pointing device it adds with `adb shell uinput` while the screen shows, and removes after.
 - It saves the latest frames of the screen as image files in its own folder, because Herdr shows pictures from files.
 
 ## Limits
